@@ -1,0 +1,70 @@
+# Stack locale : db (PostgreSQL) -> migrate (migrations + démo optionnelle) -> api -> frontend.
+# Usage : cp .env.example .env, puis docker compose up --build -d
+name: assetflow
+
+services:
+  db:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-assetflow}
+      POSTGRES_USER: ${POSTGRES_USER:-app}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Définissez POSTGRES_PASSWORD dans le fichier .env}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    # Aucun port publié : seule l'API atteint la base, sur le réseau interne.
+    networks: [backend]
+
+  migrate:
+    build:
+      context: ./backend
+    image: assetflow-api:local
+    command: ["--migrate"]
+    env_file: .env
+    environment:
+      ASPNETCORE_ENVIRONMENT: Production
+      Demo__Seed: ${DEMO_SEED:-false}
+    depends_on:
+      db:
+        condition: service_healthy
+    restart: "no"
+    networks: [backend]
+
+  api:
+    build:
+      context: ./backend
+    image: assetflow-api:local
+    env_file: .env
+    environment:
+      ASPNETCORE_ENVIRONMENT: Production
+      # Le proxy nginx est le seul client direct : son X-Forwarded-For sert au rate limiting.
+      Proxy__TrustForwardedHeaders: "true"
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    restart: unless-stopped
+    networks: [backend, edge]
+
+  frontend:
+    build:
+      context: ./frontend
+    image: assetflow-frontend:local
+    ports:
+      - "${FRONTEND_PORT:-5173}:8080"
+    depends_on:
+      - api
+    restart: unless-stopped
+    networks: [edge]
+
+networks:
+  backend:
+    internal: true
+  edge: {}
+
+volumes:
+  pgdata:
